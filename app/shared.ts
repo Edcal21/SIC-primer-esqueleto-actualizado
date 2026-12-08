@@ -31,7 +31,7 @@ export type RolAdmin = { id: string; nombre: string; descripcion: string; permis
 export type UsuarioAdmin = { id: string; usuario: string; nombre: string; rolId: string; estado: "activo" | "inactivo"; debeCambiarPassword?: boolean; creadoEn: string; rolNombre?: string | null };
 export type Iglesia = { codigo: string; nombre: string; estado?: "activa" | "inactiva" };
 export type CuentaBancaria = { numeroCuenta: string; nombre: string; moneda: "USD" | "NIO"; estado?: "activa" | "inactiva" };
-export type TipoReporte = "flujo-efectivo" | "balanza-anual" | "cambio-patrimonio" | "situacion-comparativa" | "resultado-comparativo" | "minutas";
+export type TipoReporte = "flujo-efectivo" | "flujo-efectivo-directo" | "balanza-anual" | "cambio-patrimonio" | "situacion-comparativa" | "resultado-comparativo" | "minutas";
 export type Granularidad = "dia" | "mes" | "trimestre" | "anio";
 export type ReporteFinanciero = { tipo:TipoReporte; titulo:string; descripcion:string; periodo:number; periodoComparativo?:number; periodoFuente?:string; periodoComparativoFuente?:string; periodoEtiqueta?:string; comparativoEtiqueta?:string; granularidad?:Granularidad; moneda:"NIO"; fuente:string; columnas:string[]; filas:{concepto:string;codigo?:string;actual:number;anterior?:number;variacion?:number;valores?:number[];esTotal?:boolean;esEncabezado?:boolean}[]; validacion?:{conciliado:boolean;diferencias:{concepto:string;calculado:number;estadoFinanciero:number;diferencia:number}[]}; generadoEn:string };
 export type FilaReporteMinuta = { id:string; fecha:string; iglesiaCodigo:string|null; iglesiaNombre:string|null; cuentaBancariaNumero:string|null; referencia:string|null; concepto:string; monto:number; lineas:number; estado:"registrado"|"anulado" };
@@ -88,7 +88,8 @@ export const menuGroups = [
 export const defaultConfig: ConfiguracionSistema = { institucionNombre: "Universal Nicaragua", sistemaNombre: "SIC", sistemaDescripcion: "Sistema de Información Contable", moneda: "NIO", logoLogin: "/universal-nicaragua-login.png" };
 
 export const opcionesReportesIniciales:OpcionReporte[]=[
-  {tipo:"flujo-efectivo",titulo:"Estado de flujo de efectivo",descripcion:"Compara saldos finales del Estado de Situación Financiera.",icono:"bank"},
+  {tipo:"flujo-efectivo",titulo:"Estado de flujo de efectivo indirecto",descripcion:"Compara saldos finales del Estado de Situación Financiera.",icono:"bank"},
+  {tipo:"flujo-efectivo-directo",titulo:"Estado de flujo de efectivo directo",descripcion:"Cobros y pagos obtenidos de la balanza y del Estado de Situación Financiera.",icono:"bank"},
   {tipo:"balanza-anual",titulo:"Balanza de comprobación anual",descripcion:"Saldos deudores y acreedores.",icono:"catalog"},
   {tipo:"cambio-patrimonio",titulo:"Estado de cambio en el patrimonio",descripcion:"Variaciones del patrimonio institucional.",icono:"dashboard"},
   {tipo:"situacion-comparativa",titulo:"Estado de situación comparativo",descripcion:"Todos los saldos finales de ambos períodos y su variación.",icono:"reports"},

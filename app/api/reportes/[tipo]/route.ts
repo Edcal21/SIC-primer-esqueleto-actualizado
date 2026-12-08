@@ -2,6 +2,7 @@ import { getDb } from "../../../../db";
 import { registrarAuditoria } from "../../../../lib/auditoria";
 import { jsonError, puede, usuarioDesdeRequest } from "../../../../lib/auth";
 import { exportarFlujoExcel } from "../../../../lib/flujo-excel";
+import { exportarFlujoDirectoExcel } from "../../../../lib/flujo-directo-excel";
 import { exportarCambioPatrimonioExcel } from "../../../../lib/patrimonio-excel";
 import { exportarBalanzaAnualExcel, exportarResultadoComparativoExcel, exportarSituacionComparativaExcel } from "../../../../lib/reportes-contables-excel";
 import { esTipoReporte, generarReportePorPeriodoDesdeDb, reporteCsv, type Granularidad } from "../../../../lib/reportes";
@@ -35,14 +36,16 @@ export async function GET(request: Request, { params }: { params: Promise<{ tipo
         "Content-Disposition": `attachment; filename="${tipo}-${periodo}.csv"`,
       } });
     }
-    if (!["flujo-efectivo", "cambio-patrimonio", "balanza-anual", "situacion-comparativa", "resultado-comparativo"].includes(tipo)) return jsonError("La exportación Excel no está disponible para este reporte", 400);
+    if (!["flujo-efectivo", "flujo-efectivo-directo", "cambio-patrimonio", "balanza-anual", "situacion-comparativa", "resultado-comparativo"].includes(tipo)) return jsonError("La exportación Excel no está disponible para este reporte", 400);
     const esPatrimonio = tipo === "cambio-patrimonio";
     const esComparativo = tipo === "balanza-anual" || tipo === "situacion-comparativa" || tipo === "resultado-comparativo";
-    const plantillaNombre = esComparativo ? "reportes-comparativos.xlsx" : esPatrimonio ? "cambio-patrimonio.xlsx" : "flujo-efectivo.xlsx";
+    const plantillaNombre = esComparativo ? "reportes-comparativos.xlsx" : esPatrimonio ? "cambio-patrimonio.xlsx" : tipo === "flujo-efectivo-directo" ? "flujo-efectivo-directo.xlsx" : "flujo-efectivo.xlsx";
     const plantillaResponse = await fetch(new URL(`/plantillas/${plantillaNombre}`, request.url));
     if (!plantillaResponse.ok) throw new Error("No se pudo cargar la plantilla del reporte");
     const plantilla = await plantillaResponse.arrayBuffer();
-    const archivo = tipo === "situacion-comparativa"
+    const archivo = tipo === "flujo-efectivo-directo"
+      ? exportarFlujoDirectoExcel(reporte, plantilla)
+      : tipo === "situacion-comparativa"
       ? exportarSituacionComparativaExcel(reporte, plantilla)
       : tipo === "balanza-anual"
         ? exportarBalanzaAnualExcel(reporte, plantilla)

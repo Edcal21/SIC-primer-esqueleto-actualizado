@@ -78,6 +78,81 @@ test("el resultado comparativo usa el saldo final de los Estados de Resultado In
   ]);
 });
 
+test("el flujo directo combina la balanza y las variaciones del estado de situación", async () => {
+  const { reporteFlujoDirectoDesdeFuentes } = await import(`../lib/reportes.ts?flujo-directo=${Date.now()}`);
+  const actual = { periodo: "2026-09", filas: [
+    { concepto: "Total ACTIVOS POR IMPUESTOS DIFERIDOS", saldoFinal: 80, esTotal: true },
+    { concepto: "Total ACREEDORES COMERCIALES", saldoFinal: 130, esTotal: true },
+    { concepto: "Total IMPUESTOS CORRIENTES POR PAGAR", saldoFinal: 90, esTotal: true },
+    { concepto: "Total OBLIGACIONES A C/P POR BENEF. A LOS EMPLEADOS", saldoFinal: 105, esTotal: true },
+    { concepto: "Incremento o Decremento del Patrimonio", saldoFinal: 110, esTotal: false },
+    { concepto: "Utilidades Acumuladas", saldoFinal: 250, esTotal: false },
+    { concepto: "Total PROPIEDAD PLANTA Y EQUIPO", saldoFinal: 1200, esTotal: true },
+    { concepto: "Total ACTIVOS CORRIENTES", saldoFinal: 800, esTotal: true },
+  ] };
+  const anterior = { periodo: "2025-12", filas: [
+    { concepto: "Total ACTIVOS POR IMPUESTOS DIFERIDOS", saldoFinal: 100, esTotal: true },
+    { concepto: "Total ACREEDORES COMERCIALES", saldoFinal: 100, esTotal: true },
+    { concepto: "Total IMPUESTOS CORRIENTES POR PAGAR", saldoFinal: 100, esTotal: true },
+    { concepto: "Total OBLIGACIONES A C/P POR BENEF. A LOS EMPLEADOS", saldoFinal: 100, esTotal: true },
+    { concepto: "Incremento o Decremento del Patrimonio", saldoFinal: 100, esTotal: false },
+    { concepto: "Utilidades Acumuladas", saldoFinal: 200, esTotal: false },
+    { concepto: "Excedente Ingresos s/Egresos acumulados", saldoFinal: 40, esTotal: false },
+    { concepto: "Total PROPIEDAD PLANTA Y EQUIPO", saldoFinal: 1000, esTotal: true },
+    { concepto: "Total ACTIVOS CORRIENTES", saldoFinal: 500, esTotal: true },
+  ] };
+  const balanza = { periodo: "2026-09", filas: [
+    cuenta("40000000", "DIEZMOS / OFRENDAS", 0, 1000, 1000),
+    cuenta("41000000", "OTROS INGRESOS", 0, 100, 100),
+    cuenta("50000000", "GASTOS ADMINISTRATIVOS", 600, 0, 600),
+    cuenta("51000000", "GASTOS DE SERVICIOS", 150, 0, 150),
+  ] };
+  const reporte = reporteFlujoDirectoDesdeFuentes(actual, anterior, balanza, "Trimestre 3 · 2026");
+  const valores = new Map(reporte.filas.map(fila => [fila.concepto, fila.actual]));
+  assert.equal(reporte.tipo, "flujo-efectivo-directo");
+  assert.equal(valores.get("Ingresos Corrientes"), 1000);
+  assert.equal(valores.get("Pago Mínimo Definitivo"), 20);
+  assert.equal(valores.get("Resultados de Ejercicios Anteriores"), 60);
+  assert.equal(valores.get("Utilidades / Pérdidas del Ejercicio 2025"), 40);
+  assert.equal(valores.get("Propiedad Planta y Equipo"), -200);
+  assert.equal(valores.get("Variación Neta de Efectivo en el Período"), 295);
+  assert.equal(valores.get("Efectivo al inicio del año"), 500);
+  assert.equal(valores.get("Efectivo al final del período"), 800);
+  assert.equal(valores.get("Diferencia"), 5);
+});
+
+test("el flujo directo se exporta en la plantilla oficial con fórmulas válidas", async () => {
+  const { reporteFlujoDirectoDesdeFuentes } = await import(`../lib/reportes.ts?flujo-directo-xlsx=${Date.now()}`);
+  const { exportarFlujoDirectoExcel } = await import(`../lib/flujo-directo-excel.ts?flujo-directo-xlsx=${Date.now()}`);
+  const plantilla = await readFile(new URL("../public/plantillas/flujo-efectivo-directo.xlsx", import.meta.url));
+  const buffer = plantilla.buffer.slice(plantilla.byteOffset, plantilla.byteOffset + plantilla.byteLength);
+  const situacion = (periodo, actual) => ({ periodo, filas: [
+    { concepto: "Total ACTIVOS CORRIENTES", saldoFinal: actual ? 800 : 500, esTotal: true },
+    { concepto: "Total PROPIEDAD PLANTA Y EQUIPO", saldoFinal: actual ? 1200 : 1000, esTotal: true },
+    { concepto: "Excedente Ingresos s/Egresos acumulados", saldoFinal: actual ? 0 : 40, esTotal: false },
+  ] });
+  const balanza = { periodo: "2026-09", filas: [
+    cuenta("40000000", "DIEZMOS / OFRENDAS", 0, 1000, 1000),
+    cuenta("41000000", "OTROS INGRESOS", 0, 100, 100),
+    cuenta("50000000", "GASTOS ADMINISTRATIVOS", 600, 0, 600),
+    cuenta("51000000", "GASTOS DE SERVICIOS", 150, 0, 150),
+  ] };
+  const reporte = reporteFlujoDirectoDesdeFuentes(situacion("2026-09", true), situacion("2025-12", false), balanza, "Trimestre 3 · 2026");
+  const archivo = exportarFlujoDirectoExcel(reporte, buffer);
+  const libro = XLSX.read(archivo, { type: "array", cellFormula: true });
+  const hoja = libro.Sheets["Flujo directo 2026-09"];
+  assert.equal(hoja.B4.v, "ESTADO DE FLUJO DE EFECTIVO DIRECTO");
+  assert.equal(hoja.B5.v, "AL 30 DE SEPTIEMBRE 2026");
+  assert.equal(hoja.D7.v, 1000);
+  assert.equal(hoja.D10.f, "SUM(D7:D9)");
+  assert.equal(hoja.D20.f, "SUM(D12:D19)");
+  assert.equal(hoja.D25.f, "SUM(D10,D20,D23)");
+  assert.equal(hoja.D29.f, "+D28-D25");
+  const partes = unzipSync(archivo);
+  assert.equal(partes["xl/calcChain.xml"], undefined);
+  assert.doesNotMatch(strFromU8(partes["xl/_rels/workbook.xml.rels"]), /relationships\/calcChain/);
+});
+
 test("las exportaciones Excel usan las hojas y fórmulas del formato empresarial", async () => {
   const { reporteBalanzaAnualDesdeMeses, reporteResultadoComparativoDesdeEstados, reporteSituacionComparativaDesdeSituaciones } = await import(`../lib/reportes.ts?reportes-xlsx=${Date.now()}`);
   const { exportarBalanzaAnualExcel, exportarResultadoComparativoExcel, exportarSituacionComparativaExcel } = await import(`../lib/reportes-contables-excel.ts?reportes-xlsx=${Date.now()}`);

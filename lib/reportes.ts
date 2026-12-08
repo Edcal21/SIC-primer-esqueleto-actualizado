@@ -2,7 +2,7 @@ import { asc, desc, eq, like } from "drizzle-orm";
 import type { getDb } from "../db";
 import { importacionesBalanza, importacionesEstadoResultado, importacionesSituacionFinanciera, lineasBalanza, lineasEstadoResultado, lineasSituacionFinanciera, reportesCatalogo } from "../db/schema";
 
-export type TipoReporte = "flujo-efectivo" | "balanza-anual" | "cambio-patrimonio" | "situacion-comparativa" | "resultado-comparativo" | "minutas";
+export type TipoReporte = "flujo-efectivo" | "flujo-efectivo-directo" | "balanza-anual" | "cambio-patrimonio" | "situacion-comparativa" | "resultado-comparativo" | "minutas";
 export type Granularidad = "dia" | "mes" | "trimestre" | "anio";
 export type FilaReporte = { concepto: string; codigo?: string; actual: number; anterior?: number; variacion?: number; valores?: number[]; esTotal?: boolean; esEncabezado?: boolean };
 export type ValidacionReporte = { conciliado: boolean; diferencias: { concepto: string; calculado: number; estadoFinanciero: number; diferencia: number }[] };
@@ -15,7 +15,8 @@ const filaComparativa = (concepto:string, actual:number, anterior:number, extra:
 const ceroLimpio = (valor: number) => Object.is(valor, -0) ? 0 : valor;
 
 export const catalogoReportes: { tipo: TipoReporte; titulo: string; descripcion: string }[] = [
-  { tipo:"flujo-efectivo", titulo:"Estado de flujo de efectivo", descripcion:"Compara el Saldo Final del Estado de Situación Financiera entre períodos." },
+  { tipo:"flujo-efectivo", titulo:"Estado de flujo de efectivo indirecto", descripcion:"Compara el Saldo Final del Estado de Situación Financiera entre períodos." },
+  { tipo:"flujo-efectivo-directo", titulo:"Estado de flujo de efectivo directo", descripcion:"Presenta cobros y pagos a partir de la balanza y el Estado de Situación Financiera." },
   { tipo:"balanza-anual", titulo:"Balanza de comprobación anual", descripcion:"Saldos deudores y acreedores acumulados del período." },
   { tipo:"cambio-patrimonio", titulo:"Estado de cambio en el patrimonio", descripcion:"Movimientos que explican la variación del patrimonio institucional." },
   { tipo:"situacion-comparativa", titulo:"Estado de situación comparativo", descripcion:"Activos, pasivos y patrimonio comparados entre dos períodos." },
@@ -33,12 +34,12 @@ export async function obtenerCatalogoReportes(db: Db) {
       descripcion: reportesCatalogo.descripcion,
       icono: reportesCatalogo.icono,
     }).from(reportesCatalogo).where(eq(reportesCatalogo.estado, "activo")).orderBy(asc(reportesCatalogo.orden));
-    if (!rows.length) return catalogoReportes.map((item, index) => ({ ...item, icono: ["bank", "catalog", "dashboard", "reports", "entry", "reports"][index] ?? "reports" }));
+    if (!rows.length) return catalogoReportes.map((item, index) => ({ ...item, icono: ["bank", "bank", "catalog", "dashboard", "reports", "entry", "reports"][index] ?? "reports" }));
     const disponibles = rows.map(row => ({ ...row, tipo: row.tipo as TipoReporte }));
     if (!disponibles.some(item => item.tipo === "minutas")) disponibles.push({ ...catalogoReportes.find(item => item.tipo === "minutas")!, icono: "reports" });
     return disponibles;
   } catch {
-    return catalogoReportes.map((item, index) => ({ ...item, icono: ["bank", "catalog", "dashboard", "reports", "entry", "reports"][index] ?? "reports" }));
+    return catalogoReportes.map((item, index) => ({ ...item, icono: ["bank", "bank", "catalog", "dashboard", "reports", "entry", "reports"][index] ?? "reports" }));
   }
 }
 
@@ -124,6 +125,13 @@ const variacionSaldo = (actual: SituacionPeriodo, anterior: SituacionPeriodo | n
   saldoPorConcepto(actual, ...conceptos) - saldoPorConcepto(anterior, ...conceptos);
 const variacionPasivo = (actual: SituacionPeriodo, anterior: SituacionPeriodo | null, ...conceptos: string[]) =>
   -variacionSaldo(actual, anterior, ...conceptos);
+const saldoBalanzaPorConcepto = (periodo: BalanzaPeriodo, ...conceptos: string[]) => {
+  const claves = conceptos.map(claveConcepto);
+  const exacta = periodo.filas.find(fila => claves.includes(claveConcepto(fila.concepto)));
+  if (exacta) return exacta.saldo;
+  const aproximada = periodo.filas.find(fila => claves.some(clave => claveConcepto(fila.concepto).startsWith(clave)));
+  return aproximada?.saldo ?? 0;
+};
 const sumar = (valores: number[]) => valores.reduce((total, valor) => total + valor, 0);
 const totalExcedentes = (periodo: SituacionPeriodo | null) => sumar([
   saldoPorConcepto(periodo, "Excedente Ingresos s/Egresos acumulados"),
@@ -193,6 +201,69 @@ export function reporteFlujoDesdeSituaciones(actual: SituacionPeriodo, anterior:
     periodoFuente: actual.periodo, periodoComparativoFuente: anterior?.periodo,
     moneda: "NIO", fuente: `Estado de Situación Financiera ${actual.periodo}`,
     columnas: ["Concepto", `${etiqueta} vs ${etiquetaComparativa}`], filas, generadoEn: new Date().toISOString(),
+  };
+}
+
+/** Construye el flujo directo combinando saldos de la balanza y variaciones del Estado de Situación Financiera. */
+export function reporteFlujoDirectoDesdeFuentes(actual: SituacionPeriodo, anterior: SituacionPeriodo, balanza: BalanzaPeriodo, etiqueta: string): ReporteFinanciero {
+  const ingresosCorrientes = redondearCentavos(saldoBalanzaPorConcepto(balanza, "DIEZMOS / OFRENDAS", "DIEZMOS/OFRENDAS"));
+  const otrosIngresos = redondearCentavos(saldoBalanzaPorConcepto(balanza, "OTROS INGRESOS"));
+  const variacionCuentasCobrar = 0;
+  const recibidoOperacion = redondearCentavos(ingresosCorrientes + otrosIngresos + variacionCuentasCobrar);
+
+  const pagosGastosCorrientes = redondearCentavos(-saldoBalanzaPorConcepto(balanza, "GASTOS ADMINISTRATIVOS"));
+  const pagosGastosVariables = redondearCentavos(-saldoBalanzaPorConcepto(balanza, "GASTOS DE SERVICIOS"));
+  const pagoMinimoDefinitivo = redondearCentavos(-variacionSaldo(actual, anterior, "Total ACTIVOS POR IMPUESTOS DIFERIDOS"));
+  const documentosPagar = redondearCentavos(variacionSaldo(actual, anterior, "Total ACREEDORES COMERCIALES"));
+  const impuestosPagar = redondearCentavos(variacionSaldo(actual, anterior, "Total IMPUESTOS CORRIENTES POR PAGAR"));
+  const aportesPagar = redondearCentavos(variacionSaldo(actual, anterior, "Total OBLIGACIONES A C/P POR BENEF. A LOS EMPLEADOS"));
+  const resultadosAnteriores = redondearCentavos(
+    variacionSaldo(actual, anterior, "Incremento o Decremento del Patrimonio", "Total INCREMENTO O DECREMENTO")
+    + variacionSaldo(actual, anterior, "Utilidades Acumuladas"),
+  );
+  const utilidadAnterior = redondearCentavos(saldoPorConcepto(anterior, "Excedente Ingresos s/Egresos acumulados"));
+  const pagadoOperacion = redondearCentavos(sumar([
+    pagosGastosCorrientes, pagosGastosVariables, pagoMinimoDefinitivo, documentosPagar,
+    impuestosPagar, aportesPagar, resultadosAnteriores, utilidadAnterior,
+  ]));
+
+  const propiedadPlantaEquipo = redondearCentavos(-variacionSaldo(actual, anterior, "Total PROPIEDAD PLANTA Y EQUIPO"));
+  const pagadoInversion = propiedadPlantaEquipo;
+  const variacionNeta = redondearCentavos(recibidoOperacion + pagadoOperacion + pagadoInversion);
+  const efectivoInicial = redondearCentavos(saldoPorConcepto(anterior, "Total ACTIVOS CORRIENTES"));
+  const efectivoFinal = redondearCentavos(saldoPorConcepto(actual, "Total ACTIVOS CORRIENTES"));
+  const incrementoEfectivo = redondearCentavos(efectivoFinal - efectivoInicial);
+  const diferencia = redondearCentavos(incrementoEfectivo - variacionNeta);
+  const anioComparativo = anterior.periodo.slice(0, 4);
+  const filas: FilaReporte[] = [
+    { concepto: "Ingresos Corrientes", actual: ingresosCorrientes },
+    { concepto: "Otros ingresos", actual: otrosIngresos },
+    { concepto: "Menos Variación en Cuentas por Cobrar", actual: variacionCuentasCobrar },
+    { concepto: "Efectivo Recibido en Actividades de Operación", actual: recibidoOperacion, esTotal: true },
+    { concepto: "Pagos Efectuados por Gastos Corrientes", actual: pagosGastosCorrientes },
+    { concepto: "Pagos Realizados por Gastos Variables", actual: pagosGastosVariables },
+    { concepto: "Pago Mínimo Definitivo", actual: pagoMinimoDefinitivo },
+    { concepto: "Documentos y Cuentas por pagar C/P", actual: documentosPagar },
+    { concepto: "Impuestos y Obligaciones Tributarias", actual: impuestosPagar },
+    { concepto: "Aportes y Prestaciones por pagar", actual: aportesPagar },
+    { concepto: "Resultados de Ejercicios Anteriores", actual: resultadosAnteriores },
+    { concepto: `Utilidades / Pérdidas del Ejercicio ${anioComparativo}`, actual: utilidadAnterior },
+    { concepto: "Efectivo Pagado en Actividades de Operación", actual: pagadoOperacion, esTotal: true },
+    { concepto: "Propiedad Planta y Equipo", actual: propiedadPlantaEquipo },
+    { concepto: "Efectivo Pagado en Actividades de Inversión", actual: pagadoInversion, esTotal: true },
+    { concepto: "Variación Neta de Efectivo en el Período", actual: variacionNeta, esTotal: true },
+    { concepto: "Efectivo al inicio del año", actual: efectivoInicial, esTotal: true },
+    { concepto: "Efectivo al final del período", actual: efectivoFinal, esTotal: true },
+    { concepto: "Incremento neto de efectivo y equivalentes de efectivo", actual: incrementoEfectivo, esTotal: true },
+    { concepto: "Diferencia", actual: diferencia, esTotal: true },
+  ];
+  const meta = catalogoReportes.find(item => item.tipo === "flujo-efectivo-directo")!;
+  return {
+    tipo: "flujo-efectivo-directo", titulo: meta.titulo, descripcion: meta.descripcion,
+    periodo: Number(actual.periodo.slice(0, 4)), periodoComparativo: Number(anterior.periodo.slice(0, 4)),
+    periodoFuente: actual.periodo, periodoComparativoFuente: anterior.periodo,
+    moneda: "NIO", fuente: `Estado de Situación Financiera ${actual.periodo} y ${anterior.periodo}; Balanza de Comprobación ${balanza.periodo}`,
+    columnas: ["Concepto", etiqueta], filas, generadoEn: new Date().toISOString(),
   };
 }
 
@@ -427,7 +498,7 @@ export async function generarReportePorPeriodoDesdeDb(db: Db, tipo: TipoReporte,
     const reporte = reporteResultadoComparativoDesdeEstados(actual, anterior, actualDatos.etiqueta, anteriorDatos.etiqueta);
     return { ...reporte, granularidad, periodoEtiqueta: actualDatos.etiqueta, comparativoEtiqueta: anteriorDatos.etiqueta };
   }
-  if (tipo === "flujo-efectivo" || tipo === "situacion-comparativa" || tipo === "cambio-patrimonio") {
+  if (tipo === "flujo-efectivo" || tipo === "flujo-efectivo-directo" || tipo === "situacion-comparativa" || tipo === "cambio-patrimonio") {
     const esCambioPatrimonio = tipo === "cambio-patrimonio";
     const periodoActual = esCambioPatrimonio ? `${periodo.slice(0, 4)}-12` : periodoBalanza(granularidad, periodo);
     const periodoAnterior = esCambioPatrimonio ? `${comparar.slice(0, 4)}-12` : periodoBalanza(granularidad, comparar);
@@ -435,8 +506,12 @@ export async function generarReportePorPeriodoDesdeDb(db: Db, tipo: TipoReporte,
     if (!actual) throw new Error(`No hay Estado de Situación Financiera importado para ${periodoActual}`);
     const anterior = await obtenerSituacionFinanciera(db, periodoAnterior);
     if (!anterior) throw new Error(`No hay Estado de Situación Financiera importado para el período comparativo ${periodoAnterior}`);
+    const balanza = tipo === "flujo-efectivo-directo" ? await obtenerBalanza(db, periodoBalanza(granularidad, periodo)) : null;
+    if (tipo === "flujo-efectivo-directo" && !balanza) throw new Error(`No hay balanza importada para ${periodoBalanza(granularidad, periodo)}`);
     const reporte = tipo === "flujo-efectivo"
       ? reporteFlujoDesdeSituaciones(actual, anterior, actualDatos.etiqueta, anteriorDatos.etiqueta)
+      : tipo === "flujo-efectivo-directo"
+        ? reporteFlujoDirectoDesdeFuentes(actual, anterior, balanza!, actualDatos.etiqueta)
       : tipo === "situacion-comparativa"
         ? reporteSituacionComparativaDesdeSituaciones(actual, anterior, actualDatos.etiqueta, anteriorDatos.etiqueta)
         : reporteCambioPatrimonioDesdeSituaciones(actual, anterior);
